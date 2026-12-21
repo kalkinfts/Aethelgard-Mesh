@@ -36,8 +36,9 @@ jobs:
           # Every downstream repository pins the canonical contract and schema commits.
           if not contract.get("canonical", False):
               assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
-              assert re.fullmatch(r"[0-9a-f]{40}", contract["canonical_contract_commit"])
-              assert re.fullmatch(r"[0-9a-f]{40}", contract["canonical_schema_commit"])
+              assert contract["canonical_contract_commit"] == "072f7ac2b5391b2e4770a996810e28af4605b22d"
+              assert contract["canonical_schema_commit"] == "f7e179eab0d5e5dd4b9cda6f19be76ac9a609a88"
+              assert contract["schema_sha256"] == "c1b76e59f18b5fe3d32aa2f1706dbdcdbf9932c1d228f8000741fb332215a779"
 
           raw = Path(conformance["schema_path"]).read_bytes()
           actual = hashlib.sha256(raw).hexdigest()
