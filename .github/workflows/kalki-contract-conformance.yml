@@ -1,0 +1,35 @@
+name: KALKI Contract Conformance
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  schema-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned validators
+        run: python -m pip install jsonschema==4.23.0 PyYAML==6.0.2
+      - name: Verify pinned contract metadata and schema
+        run: |
+          python - <<'PY'
+          import hashlib, json, yaml
+          from pathlib import Path
+          manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
+          schema_path = Path(manifest["conformance"]["schema_path"])
+          schema_bytes = schema_path.read_bytes()
+          actual = hashlib.sha256(schema_bytes).hexdigest()
+          expected = manifest["contract"]["schema_sha256"]
+          assert actual == expected, f"schema digest mismatch: {actual}"
+          schema = json.loads(schema_bytes)
+          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
+          from jsonschema import Draft202012Validator
+          Draft202012Validator.check_schema(schema)
+          assert manifest["contract"]["id"] == "kalki.execution-fabric"
+          assert manifest["repository"]["role"]
+          print(f"contract pinned and schema valid: {manifest['contract']['version']} {actual}")
+          PY
