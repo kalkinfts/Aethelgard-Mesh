@@ -81,4 +81,4 @@ jobs:
               f"CONFORMANT: {repository['name']} role={repository['role']} "
               f"contract={contract['version']} sha256={actual}"
           )
-          PYY
+          PY
