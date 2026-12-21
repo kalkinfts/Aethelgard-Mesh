@@ -17,19 +17,68 @@ jobs:
       - name: Verify pinned contract metadata and schema
         run: |
           python - <<'PY'
-          import hashlib, json, yaml
+          import hashlib, json, os, re, yaml
           from pathlib import Path
+          from jsonschema import Draft202012Validator, FormatChecker
+
           manifest = yaml.safe_load(Path("KALKI-FABRIC-MANIFEST.yaml").read_text())
-          schema_path = Path(manifest["conformance"]["schema_path"])
-          schema_bytes = schema_path.read_bytes()
-          actual = hashlib.sha256(schema_bytes).hexdigest()
-          expected = manifest["contract"]["schema_sha256"]
-          assert actual == expected, f"schema digest mismatch: {actual}"
-          schema = json.loads(schema_bytes)
-          assert schema["properties"]["schema_version"]["const"] == manifest["contract"]["version"]
-          from jsonschema import Draft202012Validator
+          contract = manifest["contract"]
+          repository = manifest["repository"]
+          conformance = manifest["conformance"]
+          assert contract["id"] == "kalki.execution-fabric"
+          assert contract["version"] == "1.0.0"
+          assert repository["name"] == os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          assert repository["role"].strip()
+          assert conformance["schema_path"]
+          assert conformance["contract_status"]
+          assert set(conformance["required_local_tests"]) >= {"schema-validation"}
+
+          # Every downstream repository pins the canonical contract and schema commits.
+          if not contract.get("canonical", False):
+              assert contract["canonical_repository"] == "kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC"
+              assert re.fullmatch(r"[0-9a-f]{40}", contract["canonical_contract_commit"])
+              assert re.fullmatch(r"[0-9a-f]{40}", contract["canonical_schema_commit"])
+
+          raw = Path(conformance["schema_path"]).read_bytes()
+          actual = hashlib.sha256(raw).hexdigest()
+          assert actual == contract["schema_sha256"], f"schema digest mismatch: {actual}"
+          schema = json.loads(raw)
           Draft202012Validator.check_schema(schema)
-          assert manifest["contract"]["id"] == "kalki.execution-fabric"
-          assert manifest["repository"]["role"]
-          print(f"contract pinned and schema valid: {manifest['contract']['version']} {actual}")
-          PY
+          assert schema["$id"].startswith(
+              "https://github.com/kalkinfts/KALKI-SOVEREIGN-EXECUTION-FABRIC/"
+          )
+          assert schema["properties"]["schema_version"]["const"] == contract["version"]
+
+          validator = Draft202012Validator(schema, format_checker=FormatChecker())
+          valid = {
+              "schema_version": "1.0.0",
+              "event_id": "018f47c2-7a10-8b23-9c1d-2e3f4a5b6c7d",
+              "idempotency_key": "tenant-event-00000001",
+              "tenant_id": "ci-tenant",
+              "producer": "ci-conformance",
+              "event_type": "webhook.inbound.received",
+              "occurred_at": "2026-12-21T00:00:00Z",
+              "payload_sha256": "a" * 64,
+              "payload": {"probe": True},
+              "auth": {
+                  "algorithm": "HMAC-SHA256",
+                  "key_id": "ci-key",
+                  "signature": "b" * 64
+              }
+          }
+          validator.validate(valid)
+          for mutate in (
+              lambda e: e.update({"unexpected": True}),
+              lambda e: e.update({"payload_sha256": "invalid"}),
+              lambda e: e.update({"event_type": "Webhook.INVALID"}),
+              lambda e: e.update({"event_id": "not-a-uuid"}),
+          ):
+              candidate = json.loads(json.dumps(valid))
+              mutate(candidate)
+              assert list(validator.iter_errors(candidate)), "negative schema case unexpectedly passed"
+
+          print(
+              f"CONFORMANT: {repository['name']} role={repository['role']} "
+              f"contract={contract['version']} sha256={actual}"
+          )
+          PYY
