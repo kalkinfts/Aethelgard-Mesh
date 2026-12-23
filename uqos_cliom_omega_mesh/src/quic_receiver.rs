@@ -33,7 +33,7 @@ pub async fn start_uqos_quic_receiver(
     for cert in client_ca_certs {
         roots.add(cert).context("failed to add client CA certificate")?;
     }
-    let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+    let crypto_provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let client_verifier = WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::clone(&crypto_provider),
