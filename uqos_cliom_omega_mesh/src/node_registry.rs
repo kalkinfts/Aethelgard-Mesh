@@ -101,7 +101,7 @@ impl NodeRegistry {
         // Persist file contents before the atomic name switch; persist the
         // containing directory after rename on Unix so the replay watermark
         // survives a sudden power loss.
-        tokio::fs::File::open(&temp_path).await?.sync_all().await?;
+        tokio::fs::OpenOptions::new().write(true).open(&temp_path).await?.sync_all().await?;
         tokio::fs::rename(&temp_path, &self.sequence_path).await?;
         #[cfg(unix)]
         if let Some(parent) = self.sequence_path.parent().filter(|p| !p.as_os_str().is_empty()) {
