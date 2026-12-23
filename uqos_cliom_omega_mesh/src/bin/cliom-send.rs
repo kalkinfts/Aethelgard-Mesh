@@ -33,7 +33,10 @@ async fn main() -> Result<()> {
     for certificate in load_certificates(&ca_path)? {
         roots.add(certificate).context("could not add CA to client trust store")?;
     }
-    let tls_config = rustls::ClientConfig::builder()
+    let crypto_provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls_config = rustls::ClientConfig::builder_with_provider(crypto_provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("failed to configure TLS 1.3")?
         .with_root_certificates(roots)
         .with_client_auth_cert(
             load_certificates(&client_cert_path)?,

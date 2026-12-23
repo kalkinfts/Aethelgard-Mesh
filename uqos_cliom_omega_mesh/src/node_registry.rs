@@ -93,12 +93,20 @@ impl NodeRegistry {
 
         let mut updated = sequences.clone();
         updated.insert(envelope.node_id.clone(), envelope.sequence);
-        if let Some(parent) = self.sequence_path.parent() {
+        if let Some(parent) = self.sequence_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             tokio::fs::create_dir_all(parent).await?;
         }
         let temp_path = self.sequence_path.with_extension("tmp");
         tokio::fs::write(&temp_path, serde_json::to_vec(&updated)?).await?;
+        // Persist file contents before the atomic name switch; persist the
+        // containing directory after rename on Unix so the replay watermark
+        // survives a sudden power loss.
+        tokio::fs::OpenOptions::new().write(true).open(&temp_path).await?.sync_all().await?;
         tokio::fs::rename(&temp_path, &self.sequence_path).await?;
+        #[cfg(unix)]
+        if let Some(parent) = self.sequence_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            tokio::fs::File::open(parent).await?.sync_all().await?;
+        }
         *sequences = updated;
         Ok(())
     }
