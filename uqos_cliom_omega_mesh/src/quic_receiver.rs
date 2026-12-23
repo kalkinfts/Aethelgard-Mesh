@@ -33,11 +33,17 @@ pub async fn start_uqos_quic_receiver(
     for cert in client_ca_certs {
         roots.add(cert).context("failed to add client CA certificate")?;
     }
-    let client_verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .context("failed to configure mandatory client-certificate verification")?;
+    let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client_verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::clone(&crypto_provider),
+    )
+    .build()
+    .context("failed to configure mandatory client-certificate verification")?;
 
-    let mut tls_config = rustls::ServerConfig::builder()
+    let mut tls_config = rustls::ServerConfig::builder_with_provider(crypto_provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("failed to configure TLS 1.3")?
         .with_client_cert_verifier(client_verifier)
         .with_single_cert(cert_chain, private_key)
         .context("invalid server certificate or private key")?;
