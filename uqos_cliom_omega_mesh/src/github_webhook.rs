@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&ledger_path).unwrap().lines().count(), 1);
         use std::io::Write;
         let mut raw = fs::OpenOptions::new().append(true).open(&ledger_path).unwrap();
-        raw.write_all(b"{\\"torn\\":").unwrap();
+        raw.write_all(b"{\"torn\":").unwrap();
         raw.sync_all().unwrap();
         drop(raw);
         let recovered = GithubWebhookState::new(
