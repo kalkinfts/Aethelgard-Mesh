@@ -83,8 +83,19 @@ impl GithubWebhookState {
         let ledger_path = ledger_path.into();
         let mut seen_delivery_ids = BTreeMap::new();
         if ledger_path.exists() {
-            let contents = fs::read_to_string(&ledger_path)?;
-            for (line_number, line) in contents.lines().enumerate() {
+            let mut bytes = fs::read(&ledger_path)?;
+            // A partial final JSONL record is a torn append and may be discarded.
+            // Any complete malformed record remains a hard integrity failure.
+            let complete_len = bytes.iter().rposition(|byte| *byte == b'\\n')
+                .map(|index| index + 1).unwrap_or(0);
+            if complete_len < bytes.len() {
+                let file = fs::OpenOptions::new().write(true).open(&ledger_path)?;
+                file.set_len(complete_len as u64)?;
+                file.sync_all()?;
+                bytes.truncate(complete_len);
+            }
+            let contents = String::from_utf8(bytes).context("webhook ledger is not valid UTF-8")?;
+            for (line_number, line) in contents.split_terminator('\\n').enumerate() {
                 anyhow::ensure!(!line.is_empty(), "empty webhook ledger record at line {}", line_number + 1);
                 anyhow::ensure!(line.len() <= MAX_WEBHOOK_BYTES, "oversized webhook ledger record at line {}", line_number + 1);
                 let claim: GroundObservationClaim = serde_json::from_str(line)
@@ -121,6 +132,7 @@ impl GithubWebhookState {
         if let Some(parent) = self.ledger_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
+        let ledger_existed = self.ledger_path.exists();
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -129,6 +141,11 @@ impl GithubWebhookState {
         file.write_all(&encoded).await?;
         file.write_all(b"\n").await?;
         file.sync_all().await?;
+        if !ledger_existed {
+            if let Some(parent) = self.ledger_path.parent() {
+                tokio::fs::File::open(parent).await?.sync_all().await?;
+            }
+        }
         seen.insert(claim.delivery_id.clone(), digest);
         Ok(true)
     }
@@ -434,6 +451,19 @@ mod tests {
             ledger_path.clone(),
         ).unwrap();
         assert!(!restored.persist_claim(&claim).await.unwrap());
+        assert_eq!(fs::read_to_string(&ledger_path).unwrap().lines().count(), 1);
+        use std::io::Write;
+        let mut raw = fs::OpenOptions::new().append(true).open(&ledger_path).unwrap();
+        raw.write_all(b"{\\"torn\\":").unwrap();
+        raw.sync_all().unwrap();
+        drop(raw);
+        let recovered = GithubWebhookState::new(
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+            restored.signer.as_ref().clone(),
+            broadcast::channel(1).0,
+            ledger_path.clone(),
+        ).unwrap();
+        assert!(!recovered.persist_claim(&claim).await.unwrap());
         assert_eq!(fs::read_to_string(&ledger_path).unwrap().lines().count(), 1);
         let mut conflicting = claim.clone();
         conflicting.commit_sha = "abcdef0123456789abcdef0123456789abcdef01".into();
