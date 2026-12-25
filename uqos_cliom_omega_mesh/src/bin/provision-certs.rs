@@ -6,11 +6,13 @@ use rcgen::{
     KeyUsagePurpose,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 #[derive(Serialize)]
 struct NodeAllowlist<'a> {
     nodes: std::collections::BTreeMap<&'a str, String>,
+    certificate_fingerprints: std::collections::BTreeMap<&'a str, String>,
 }
 
 fn write_private(path: &Path, contents: &str) -> Result<()> {
@@ -67,6 +69,7 @@ fn main() -> Result<()> {
 
     let node_signing_key = SigningKey::generate(&mut OsRng);
     let node_public_key = hex::encode(node_signing_key.verifying_key().to_bytes());
+    let client_certificate_fingerprint = hex::encode(Sha256::digest(client_cert.der().as_ref()));
 
     fs::write(cert_dir.join("ca.pem"), ca_cert.pem())?;
     write_private(&cert_dir.join("ca-key.pem"), &ca_key.serialize_pem())?;
@@ -82,7 +85,9 @@ fn main() -> Result<()> {
 
     let mut nodes = std::collections::BTreeMap::new();
     nodes.insert("cliom-node-1", node_public_key);
-    let allowlist = NodeAllowlist { nodes };
+    let mut certificate_fingerprints = std::collections::BTreeMap::new();
+    certificate_fingerprints.insert("cliom-node-1", client_certificate_fingerprint);
+    let allowlist = NodeAllowlist { nodes, certificate_fingerprints };
     fs::write("authorized_nodes.json", serde_json::to_vec_pretty(&allowlist)?)?;
 
     println!("Provisioned a local CA, server certificate, and one mTLS client identity.");

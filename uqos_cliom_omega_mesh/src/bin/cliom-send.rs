@@ -33,7 +33,10 @@ async fn main() -> Result<()> {
     for certificate in load_certificates(&ca_path)? {
         roots.add(certificate).context("could not add CA to client trust store")?;
     }
-    let tls_config = rustls::ClientConfig::builder()
+    let crypto_provider = uqos_cliom_omega_mesh::tls::quic_crypto_provider();
+    let tls_config = rustls::ClientConfig::builder_with_provider(crypto_provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("failed to configure TLS 1.3 for QUIC")?
         .with_root_certificates(roots)
         .with_client_auth_cert(
             load_certificates(&client_cert_path)?,
@@ -42,7 +45,7 @@ async fn main() -> Result<()> {
         .context("invalid client certificate or private key")?;
 
     let mut tls_config = tls_config;
-    tls_config.alpn_protocols = vec![b"uqos-cliom/1".to_vec()];
+    tls_config.alpn_protocols = vec![b"01101983".to_vec()];
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
         .context("failed to adapt rustls configuration for QUIC")?;
     let client_config = ClientConfig::new(Arc::new(quic_crypto));

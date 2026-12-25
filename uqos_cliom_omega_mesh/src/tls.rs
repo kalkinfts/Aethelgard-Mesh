@@ -23,3 +23,11 @@ pub fn load_private_key(path: impl AsRef<Path>) -> Result<PrivateKeyDer<'static>
         .context("failed to parse PEM private key")?
         .ok_or_else(|| anyhow!("private-key file contains no supported key"))
 }
+
+/// Quinn's configured rustls feature set uses ring. Keep the deprecated
+/// provider constructor isolated here until rustls exposes a non-deprecated
+/// provider factory compatible with this transport version.
+#[allow(deprecated)]
+pub fn quic_crypto_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}

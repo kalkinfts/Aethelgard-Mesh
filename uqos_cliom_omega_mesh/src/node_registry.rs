@@ -14,10 +14,13 @@ const MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 #[derive(Deserialize)]
 struct NodeAllowlist {
     nodes: HashMap<String, String>,
+    #[serde(default)]
+    certificate_fingerprints: HashMap<String, String>,
 }
 
 pub struct NodeRegistry {
     authorized: Arc<HashMap<String, String>>,
+    certificate_fingerprints: Arc<HashMap<String, String>>,
     sequences: Mutex<HashMap<String, u64>>,
     sequence_path: PathBuf,
 }
@@ -33,6 +36,16 @@ impl NodeRegistry {
             .context("invalid node allowlist JSON")?;
         if allowlist.nodes.is_empty() {
             bail!("node allowlist is empty; provision and authorize at least one node");
+        }
+        for (node_id, fingerprint) in &allowlist.certificate_fingerprints {
+            if !allowlist.nodes.contains_key(node_id) {
+                bail!("certificate pin exists for an unknown node {node_id}");
+            }
+            let bytes = hex::decode(fingerprint)
+                .with_context(|| format!("invalid certificate fingerprint for node {node_id}"))?;
+            if bytes.len() != 32 {
+                bail!("SHA-256 certificate fingerprint for node {node_id} must be 32 bytes");
+            }
         }
         for (node_id, public_key) in &allowlist.nodes {
             if node_id.is_empty() || node_id.len() > 64 {
@@ -55,9 +68,23 @@ impl NodeRegistry {
 
         Ok(Self {
             authorized: Arc::new(allowlist.nodes),
+            certificate_fingerprints: Arc::new(allowlist.certificate_fingerprints),
             sequences: Mutex::new(sequences),
             sequence_path,
         })
+    }
+
+    pub async fn verify_and_record_with_certificate(
+        &self,
+        envelope: &TelemetryEnvelope,
+        certificate_fingerprint_sha256: &str,
+    ) -> Result<()> {
+        let expected = self.certificate_fingerprints.get(&envelope.node_id)
+            .ok_or_else(|| anyhow!("node has no registered mTLS certificate pin"))?;
+        if !expected.eq_ignore_ascii_case(certificate_fingerprint_sha256) {
+            bail!("mTLS certificate fingerprint does not match the node pin");
+        }
+        self.verify_and_record(envelope).await
     }
 
     pub async fn verify_and_record(&self, envelope: &TelemetryEnvelope) -> Result<()> {
@@ -144,6 +171,32 @@ mod tests {
 
         let restored = NodeRegistry::load(&allowlist_path, &sequence_path).unwrap();
         assert!(restored.verify_and_record(&envelope).await.is_err());
+        let _ = fs::remove_dir_all(allowlist_path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn pinned_mtls_certificate_must_match_the_signed_node_identity() {
+        let (allowlist_path, sequence_path) = test_paths();
+        let key = SigningKey::generate(&mut OsRng);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let fingerprint = "ab".repeat(32);
+        fs::write(
+            &allowlist_path,
+            serde_json::json!({
+                "nodes":{"node-1":public_key},
+                "certificate_fingerprints":{"node-1":fingerprint}
+            }).to_string(),
+        ).unwrap();
+        let registry = NodeRegistry::load(&allowlist_path, &sequence_path).unwrap();
+        let envelope = TelemetryEnvelope::sign(
+            "node-1", 1, unix_time_ms().unwrap(), None, "pinned identity", &key,
+        ).unwrap();
+
+        assert!(registry.verify_and_record_with_certificate(&envelope, &fingerprint).await.is_ok());
+        let replay = TelemetryEnvelope::sign(
+            "node-1", 2, unix_time_ms().unwrap(), None, "wrong cert", &key,
+        ).unwrap();
+        assert!(registry.verify_and_record_with_certificate(&replay, &"cd".repeat(32)).await.is_err());
         let _ = fs::remove_dir_all(allowlist_path.parent().unwrap());
     }
 
