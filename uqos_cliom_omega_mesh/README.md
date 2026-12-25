@@ -54,9 +54,9 @@ Set all three variables to enable the HTTP push-event receiver:
 
 - `GITHUB_WEBHOOK_BIND` — bind address, for example `127.0.0.1:8090`.
 - `GITHUB_WEBHOOK_SECRET` — GitHub webhook secret, minimum 32 bytes.
-- `GITHUB_WEBHOOK_SIGNING_KEY_HEX` — 32-byte Ed25519 seed encoded as 64 hex characters; protect it as a private signing key.
+- `GITHUB_WEBHOOK_SIGNING_KEY_HEX` — 32-byte Ed25519 seed encoded as 64 hex characters; protect it as a private signing key.\n- `GITHUB_WEBHOOK_LEDGER` — append-only JSONL claim ledger; defaults to `state/github-ground-observations.jsonl`.
 
-Configure the GitHub webhook URL as `https://<your-host>/github`, subscribe to **Pushes**, and set the same secret. Terminate HTTPS at a trusted reverse proxy and forward only to the private bind address. The daemon verifies `X-Hub-Signature-256` over the exact raw request body, bounds request size, validates repository/ref/commit fields, and emits a signed `01101983.ground-observation.v1` claim.
+Configure the GitHub webhook URL as `https://<your-host>/github`, subscribe to **Pushes**, and set the same secret. Terminate HTTPS at a trusted reverse proxy and forward only to the private bind address. The daemon verifies `X-Hub-Signature-256` over the exact raw request body, bounds request size, validates repository/ref/commit fields, and emits a signed `01101983.ground-observation.v1` claim. The claim is appended and `sync_all()`-flushed to the local JSONL ledger before HTTP 202. Delivery IDs are deduplicated across restarts; reuse of one delivery ID for a different claim fails closed.
 
 A GitHub `push` event proves that a ref update was observed; it does **not** prove a successful build. The emitted claim therefore records `repo_push` only and does not assert CI success. A separate authenticated `workflow_run` ingestion path is required before any `successful_build` invariant can be asserted.
 
