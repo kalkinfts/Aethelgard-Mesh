@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,6 +73,9 @@ impl ProofLedger {
     ) -> Result<Vec<NodeId>, &'static str> {
         if policy.threshold == 0 || policy.threshold > policy.authorized_signers.len() {
             return Err("invalid governance threshold");
+        }
+        if target_epoch > policy.governance_epoch {
+            return Err("cannot revoke a key from a future governance epoch");
         }
         let payload = revocation_payload(policy.governance_epoch, target_epoch, &target_peer);
         let mut valid_approvers = BTreeSet::new();
