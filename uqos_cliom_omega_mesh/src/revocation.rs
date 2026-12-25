@@ -44,6 +44,9 @@ impl ProofLedger {
         if self.nodes.contains_key(&node.id) {
             return Err("duplicate proof node identifier");
         }
+        if self.revoked_epoch_keys.contains(&(node.epoch, node.signer)) {
+            return Err("proof signer key is revoked for this epoch");
+        }
         let mut unique_parents = BTreeSet::new();
         for parent in &node.parents {
             if !unique_parents.insert(*parent) {
@@ -229,6 +232,28 @@ mod tests {
         let duplicate = approval(&voter, 3, 2, &target.verifying_key().to_bytes());
         assert!(ledger.apply_governed_revocation(2, target.verifying_key().to_bytes(), &policy, &[duplicate.clone(), duplicate]).is_err());
         assert!(ledger.is_active(&id));
+    }
+
+    #[test]
+    fn revoked_historical_key_cannot_admit_new_nodes() {
+        let target = SigningKey::generate(&mut OsRng);
+        let voter_a = SigningKey::generate(&mut OsRng);
+        let voter_b = SigningKey::generate(&mut OsRng);
+        let mut ledger = ProofLedger::default();
+        let policy = GovernancePolicy {
+            governance_epoch: 8,
+            threshold: 2,
+            authorized_signers: [voter_a.verifying_key().to_bytes(), voter_b.verifying_key().to_bytes()].into(),
+        };
+        let approvals = vec![
+            approval(&voter_a, 8, 3, &target.verifying_key().to_bytes()),
+            approval(&voter_b, 8, 3, &target.verifying_key().to_bytes()),
+        ];
+        ledger.apply_governed_revocation(3, target.verifying_key().to_bytes(), &policy, &approvals).unwrap();
+        assert_eq!(
+            ledger.ingest_verified_node(node(5, &target, 3, vec![])),
+            Err("proof signer key is revoked for this epoch")
+        );
     }
 
     #[test]
