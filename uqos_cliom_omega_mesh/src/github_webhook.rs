@@ -86,7 +86,7 @@ impl GithubWebhookState {
             let mut bytes = fs::read(&ledger_path)?;
             // A partial final JSONL record is a torn append and may be discarded.
             // Any complete malformed record remains a hard integrity failure.
-            let complete_len = bytes.iter().rposition(|byte| *byte == b'\\n')
+            let complete_len = bytes.iter().rposition(|byte| *byte == b'\n')
                 .map(|index| index + 1).unwrap_or(0);
             if complete_len < bytes.len() {
                 let file = fs::OpenOptions::new().write(true).open(&ledger_path)?;
@@ -95,7 +95,7 @@ impl GithubWebhookState {
                 bytes.truncate(complete_len);
             }
             let contents = String::from_utf8(bytes).context("webhook ledger is not valid UTF-8")?;
-            for (line_number, line) in contents.split_terminator('\\n').enumerate() {
+            for (line_number, line) in contents.split_terminator('\n').enumerate() {
                 anyhow::ensure!(!line.is_empty(), "empty webhook ledger record at line {}", line_number + 1);
                 anyhow::ensure!(line.len() <= MAX_WEBHOOK_BYTES, "oversized webhook ledger record at line {}", line_number + 1);
                 let claim: GroundObservationClaim = serde_json::from_str(line)
