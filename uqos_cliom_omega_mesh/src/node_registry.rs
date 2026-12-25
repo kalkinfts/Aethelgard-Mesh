@@ -175,6 +175,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_mtls_certificate_must_match_the_signed_node_identity() {
+        let (allowlist_path, sequence_path) = test_paths();
+        let key = SigningKey::generate(&mut OsRng);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let fingerprint = "ab".repeat(32);
+        fs::write(
+            &allowlist_path,
+            serde_json::json!({
+                "nodes":{"node-1":public_key},
+                "certificate_fingerprints":{"node-1":fingerprint}
+            }).to_string(),
+        ).unwrap();
+        let registry = NodeRegistry::load(&allowlist_path, &sequence_path).unwrap();
+        let envelope = TelemetryEnvelope::sign(
+            "node-1", 1, unix_time_ms().unwrap(), None, "pinned identity", &key,
+        ).unwrap();
+
+        assert!(registry.verify_and_record_with_certificate(&envelope, &fingerprint).await.is_ok());
+        let replay = TelemetryEnvelope::sign(
+            "node-1", 2, unix_time_ms().unwrap(), None, "wrong cert", &key,
+        ).unwrap();
+        assert!(registry.verify_and_record_with_certificate(&replay, &"cd".repeat(32)).await.is_err());
+        let _ = fs::remove_dir_all(allowlist_path.parent().unwrap());
+    }
+
+    #[tokio::test]
     async fn unauthorized_key_is_rejected() {
         let (allowlist_path, sequence_path) = test_paths();
         let allowed = SigningKey::generate(&mut OsRng);
