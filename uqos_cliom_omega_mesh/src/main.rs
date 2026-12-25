@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
     let registry = Arc::new(NodeRegistry::load(&allowlist, &sequence_file)?);
     let (telemetry_tx, _) = broadcast::channel::<String>(2048);
 
-    let webhook_task = if let Ok(bind) = env::var("GITHUB_WEBHOOK_BIND") {
+    let mut webhook_task = if let Ok(bind) = env::var("GITHUB_WEBHOOK_BIND") {
         let address: SocketAddr = bind.parse().context("invalid GITHUB_WEBHOOK_BIND address")?;
         let secret = env::var("GITHUB_WEBHOOK_SECRET")
             .context("GITHUB_WEBHOOK_SECRET is required when webhook ingress is enabled")?;
