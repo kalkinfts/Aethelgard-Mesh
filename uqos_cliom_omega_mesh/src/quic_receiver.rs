@@ -11,6 +11,7 @@ use rustls::{
     RootCertStore,
 };
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Semaphore};
 
 const MAX_FRAME_BYTES: usize = 16 * 1024;
@@ -83,6 +84,17 @@ pub async fn start_uqos_quic_receiver(
                 }
             };
 
+            let peer_certificate_fingerprint = match peer_certificate_fingerprint(&connection) {
+                Ok(fingerprint) => fingerprint,
+                Err(error) => {
+                    publish_event(&telemetry_tx, rejected_event(
+                        connection.remote_address().to_string(),
+                        format!("mTLS peer identity unavailable: {error}"),
+                    ));
+                    connection.close(0_u32.into(), b"missing client certificate identity");
+                    return;
+                }
+            };
             let remote_address = connection.remote_address().to_string();
             log::info!("Authenticated CLIOM node connected from {remote_address}");
             publish_event(
@@ -106,8 +118,9 @@ pub async fn start_uqos_quic_receiver(
                                 let registry = Arc::clone(&registry);
                                 let tx = telemetry_tx.clone();
                                 let remote = remote_address.clone();
+                                let fingerprint = peer_certificate_fingerprint.clone();
                                 tokio::spawn(async move {
-                                    let (event, _) = verify_stream(stream, registry, remote).await;
+                                    let (event, _) = verify_stream(stream, registry, remote, fingerprint).await;
                                     publish_event(&tx, event);
                                 });
                             }
@@ -120,8 +133,9 @@ pub async fn start_uqos_quic_receiver(
                                 let registry = Arc::clone(&registry);
                                 let tx = telemetry_tx.clone();
                                 let remote = remote_address.clone();
+                                let fingerprint = peer_certificate_fingerprint.clone();
                                 tokio::spawn(async move {
-                                    process_bi_stream(send, stream, registry, tx, remote).await;
+                                    process_bi_stream(send, stream, registry, tx, remote, fingerprint).await;
                                 });
                             }
                             Err(_) => break,
@@ -141,6 +155,7 @@ async fn verify_stream(
     mut stream: quinn::RecvStream,
     registry: Arc<NodeRegistry>,
     remote_address: String,
+    certificate_fingerprint: String,
 ) -> (TelemetryEvent, bool) {
     let bytes = match stream.read_to_end(MAX_FRAME_BYTES).await {
         Ok(bytes) => bytes,
@@ -165,7 +180,7 @@ async fn verify_stream(
         }
     };
 
-    match registry.verify_and_record(&envelope).await {
+    match registry.verify_and_record_with_certificate(&envelope, &certificate_fingerprint).await {
         Ok(()) => (
             TelemetryEvent {
                 status: "verified".into(),
@@ -191,8 +206,9 @@ async fn process_bi_stream(
     registry: Arc<NodeRegistry>,
     telemetry_tx: broadcast::Sender<String>,
     remote_address: String,
+    certificate_fingerprint: String,
 ) {
-    let (event, accepted) = verify_stream(receive, registry, remote_address).await;
+    let (event, accepted) = verify_stream(receive, registry, remote_address, certificate_fingerprint).await;
     let acknowledgement = TelemetryAck {
         accepted,
         message: if accepted {
@@ -225,4 +241,14 @@ fn publish_event(tx: &broadcast::Sender<String>, event: TelemetryEvent) {
     if let Ok(json) = serde_json::to_string(&event) {
         let _ = tx.send(json);
     }
+}
+
+fn peer_certificate_fingerprint(connection: &quinn::Connection) -> Result<String> {
+    let identity = connection.peer_identity()
+        .ok_or_else(|| anyhow::anyhow!("QUIC connection has no peer certificate identity"))?;
+    let certificates = identity.downcast_ref::<Vec<CertificateDer<'static>>>()
+        .ok_or_else(|| anyhow::anyhow!("unexpected rustls peer identity representation"))?;
+    let leaf = certificates.first()
+        .ok_or_else(|| anyhow::anyhow!("peer certificate chain is empty"))?;
+    Ok(hex::encode(Sha256::digest(leaf.as_ref())))
 }
