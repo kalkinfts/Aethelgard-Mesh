@@ -1,7 +1,6 @@
 use crate::protocol::{unix_time_ms, TelemetryEnvelope};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
