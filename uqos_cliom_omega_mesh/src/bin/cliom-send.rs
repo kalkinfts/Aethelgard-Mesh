@@ -33,7 +33,12 @@ async fn main() -> Result<()> {
     for certificate in load_certificates(&ca_path)? {
         roots.add(certificate).context("could not add CA to client trust store")?;
     }
-    let tls_config = rustls::ClientConfig::builder()
+    let crypto_provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no rustls crypto provider is installed"))?;
+    let tls_config = rustls::ClientConfig::builder_with_provider(crypto_provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("failed to configure TLS 1.3 for QUIC")?
         .with_root_certificates(roots)
         .with_client_auth_cert(
             load_certificates(&client_cert_path)?,
