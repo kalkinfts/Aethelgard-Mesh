@@ -9,7 +9,7 @@ This workspace replaces the original demonstration's prefix-only packet check wi
 - QUIC with TLS 1.3 and mandatory mutual TLS client certificates.
 - Custom ALPN: \`uqos-cliom/1\` (this is a telemetry protocol, not HTTP/3).
 - Ed25519 signatures over a versioned, structured telemetry envelope.
-- Per-node public-key allowlist.
+- Per-node Ed25519 public-key allowlist plus SHA-256 pin of the authenticated mTLS leaf certificate; both identities must match the registered node.
 - Five-minute timestamp freshness window.
 - Persistent per-node sequence numbers to reject replayed and out-of-order packets.
 - 16 KiB maximum telemetry stream, 16 concurrent uni/bidirectional streams per connection, and 128 concurrent connections per endpoint.
@@ -47,6 +47,18 @@ This creates:
 - \`authorized_nodes.json\`
 
 The CA private key and all private keys are ignored by Git. The provisioning tool refuses to overwrite an existing CA. Back up keys securely. To add another device, run `cargo run --bin provision-node -- <node-id>`. This creates a separate client certificate and Ed25519 signing key and adds its public key to the allowlist. Transfer that device's credentials securely. When sending from a non-default node, set `CLIOM_CLIENT_CERT`, `CLIOM_CLIENT_KEY`, and `CLIOM_NODE_SIGNING_KEY` to that node's files.
+
+## Optional GitHub webhook ingress
+
+Set all three variables to enable the HTTP push-event receiver:
+
+- `GITHUB_WEBHOOK_BIND` — bind address, for example `127.0.0.1:8090`.
+- `GITHUB_WEBHOOK_SECRET` — GitHub webhook secret, minimum 32 bytes.
+- `GITHUB_WEBHOOK_SIGNING_KEY_HEX` — 32-byte Ed25519 seed encoded as 64 hex characters; protect it as a private signing key.
+
+Configure the GitHub webhook URL as `https://<your-host>/github`, subscribe to **Pushes**, and set the same secret. Terminate HTTPS at a trusted reverse proxy and forward only to the private bind address. The daemon verifies `X-Hub-Signature-256` over the exact raw request body, bounds request size, validates repository/ref/commit fields, and emits a signed `01101983.ground-observation.v1` claim.
+
+A GitHub `push` event proves that a ref update was observed; it does **not** prove a successful build. The emitted claim therefore records `repo_push` only and does not assert CI success. A separate authenticated `workflow_run` ingestion path is required before any `successful_build` invariant can be asserted.
 
 ## Run
 
@@ -116,7 +128,7 @@ The dashboard uses WebSocket events and renders all node-supplied content using 
 
 - This is an early, single-process node. Sequence state is local to one shared filesystem.
 - Run one active writer per sequence-state file; do not mount the same state file across independent replicas.
-- Certificate revocation and automated key rotation are not implemented.
+- Each provisioned node is pinned to the SHA-256 fingerprint of its mTLS leaf certificate. Existing allowlists without `certificate_fingerprints` must be reprovisioned or migrated before the QUIC receiver will admit those nodes. Certificate CRL/OCSP checks and live pin reload are not implemented.\n- `revocation.rs` provides a quorum-verified historical epoch-key revocation primitive and transitive in-memory proof-DAG rollback with unit tests. It is not yet connected to the live telemetry registry or a durable WAL/PCAS revocation journal; do not treat it as production-persistent rollback.
 - TLS protects the QUIC channel; application signatures independently bind each message to an allowlisted node key.
 - The dashboard is not intended for direct public exposure.
 
