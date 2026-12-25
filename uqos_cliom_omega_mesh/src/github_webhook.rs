@@ -204,7 +204,15 @@ impl GroundObservationClaim {
     }
 
     pub fn verify_with_trusted_key(&self, trusted_key: &VerifyingKey) -> bool {
-        if self.signer_public_key != hex::encode(trusted_key.to_bytes()) {
+        if self.schema != "01101983.ground-observation.v1"
+            || self.domain != "01101983"
+            || self.source != "github-webhook"
+            || self.observation != "repo_push"
+            || !valid_delivery_id(&self.delivery_id)
+            || !valid_repository(&self.repository)
+            || !valid_git_ref(&self.git_ref)
+            || !valid_commit_sha(&self.commit_sha)
+            || self.signer_public_key != hex::encode(trusted_key.to_bytes()) {
             return false;
         }
         let Ok(sig_bytes) = hex::decode(&self.signature_hex) else { return false; };
@@ -231,7 +239,7 @@ fn valid_repository(value: &str) -> bool {
     let mut parts = value.split('/');
     match (parts.next(), parts.next(), parts.next()) {
         (Some(owner), Some(repo), None) => [owner, repo].iter().all(|part| {
-            !part.is_empty() && part != "." && part != ".." && part.len() <= 100
+            !part.is_empty() && *part != "." && *part != ".." && part.len() <= 100
                 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
         }),
         _ => false,
