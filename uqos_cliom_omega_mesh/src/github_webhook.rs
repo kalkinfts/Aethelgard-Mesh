@@ -118,7 +118,7 @@ async fn receive_github_webhook(
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({"error":"only push events are accepted"})));
     }
     let delivery_id = headers.get("x-github-delivery").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if delivery_id.is_empty() || delivery_id.len() > 128 || !delivery_id.bytes().all(|b| b.is_ascii_graphic()) {
+    if !valid_delivery_id(delivery_id) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid delivery identifier"})));
     }
 
@@ -190,6 +190,7 @@ impl GroundObservationClaim {
             || self.domain != "01101983"
             || self.source != "github-webhook"
             || self.observation != "repo_push"
+            || !valid_delivery_id(&self.delivery_id)
             || !valid_repository(&self.repository)
             || !valid_git_ref(&self.git_ref)
             || !valid_commit_sha(&self.commit_sha)
@@ -223,11 +224,15 @@ fn valid_repository(value: &str) -> bool {
     let mut parts = value.split('/');
     match (parts.next(), parts.next(), parts.next()) {
         (Some(owner), Some(repo), None) => [owner, repo].iter().all(|part| {
-            !part.is_empty() && part.len() <= 100
+            !part.is_empty() && part != "." && part != ".." && part.len() <= 100
                 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
         }),
         _ => false,
     }
+}
+
+fn valid_delivery_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn valid_git_ref(value: &str) -> bool {
@@ -293,6 +298,8 @@ mod tests {
     #[test]
     fn invalid_repository_and_commit_identifiers_are_rejected() {
         assert!(!valid_repository("kalkinfts/../../other"));
+        assert!(!valid_repository("owner/.."));
+        assert!(!valid_delivery_id("bad delivery id"));
         assert!(!valid_commit_sha("not-a-commit"));
         assert!(valid_repository("kalkinfts/Aethelgard-Mesh"));
     }
