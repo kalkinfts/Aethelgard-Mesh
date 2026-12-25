@@ -1,6 +1,7 @@
 use crate::protocol::{unix_time_ms, TelemetryEnvelope};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -14,10 +15,13 @@ const MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 #[derive(Deserialize)]
 struct NodeAllowlist {
     nodes: HashMap<String, String>,
+    #[serde(default)]
+    certificate_fingerprints: HashMap<String, String>,
 }
 
 pub struct NodeRegistry {
     authorized: Arc<HashMap<String, String>>,
+    certificate_fingerprints: Arc<HashMap<String, String>>,
     sequences: Mutex<HashMap<String, u64>>,
     sequence_path: PathBuf,
 }
@@ -33,6 +37,16 @@ impl NodeRegistry {
             .context("invalid node allowlist JSON")?;
         if allowlist.nodes.is_empty() {
             bail!("node allowlist is empty; provision and authorize at least one node");
+        }
+        for (node_id, fingerprint) in &allowlist.certificate_fingerprints {
+            if !allowlist.nodes.contains_key(node_id) {
+                bail!("certificate pin exists for an unknown node {node_id}");
+            }
+            let bytes = hex::decode(fingerprint)
+                .with_context(|| format!("invalid certificate fingerprint for node {node_id}"))?;
+            if bytes.len() != 32 {
+                bail!("SHA-256 certificate fingerprint for node {node_id} must be 32 bytes");
+            }
         }
         for (node_id, public_key) in &allowlist.nodes {
             if node_id.is_empty() || node_id.len() > 64 {
@@ -55,9 +69,23 @@ impl NodeRegistry {
 
         Ok(Self {
             authorized: Arc::new(allowlist.nodes),
+            certificate_fingerprints: Arc::new(allowlist.certificate_fingerprints),
             sequences: Mutex::new(sequences),
             sequence_path,
         })
+    }
+
+    pub async fn verify_and_record_with_certificate(
+        &self,
+        envelope: &TelemetryEnvelope,
+        certificate_fingerprint_sha256: &str,
+    ) -> Result<()> {
+        let expected = self.certificate_fingerprints.get(&envelope.node_id)
+            .ok_or_else(|| anyhow!("node has no registered mTLS certificate pin"))?;
+        if !expected.eq_ignore_ascii_case(certificate_fingerprint_sha256) {
+            bail!("mTLS certificate fingerprint does not match the node pin");
+        }
+        self.verify_and_record(envelope).await
     }
 
     pub async fn verify_and_record(&self, envelope: &TelemetryEnvelope) -> Result<()> {
