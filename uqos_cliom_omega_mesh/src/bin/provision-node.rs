@@ -3,11 +3,14 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Deserialize, Serialize)]
 struct NodeAllowlist {
     nodes: BTreeMap<String, String>,
+    #[serde(default)]
+    certificate_fingerprints: BTreeMap<String, String>,
 }
 
 fn valid_node_id(value: &str) -> bool {
@@ -65,6 +68,7 @@ fn main() -> Result<()> {
         .signed_by(&client_key, &ca_cert, &ca_key)
         .context("could not sign client certificate")?;
 
+    let certificate_fingerprint = hex::encode(Sha256::digest(client_cert.der().as_ref()));
     let signing_key = SigningKey::generate(&mut OsRng);
     let public_key = hex::encode(signing_key.verifying_key().to_bytes());
     let cert_dir = Path::new("certs");
@@ -82,6 +86,7 @@ fn main() -> Result<()> {
     fs::write(cert_dir.join(format!("{node_id}-signing.pub")), format!("{public_key}\n"))?;
 
     allowlist.nodes.insert(node_id.clone(), public_key);
+    allowlist.certificate_fingerprints.insert(node_id.clone(), certificate_fingerprint);
     fs::write(allowlist_path, serde_json::to_vec_pretty(&allowlist)?)?;
 
     println!("Provisioned mTLS and Ed25519 identity for node {node_id}.");
