@@ -41,7 +41,7 @@ pub async fn start_uqos_quic_receiver(
         .with_client_cert_verifier(client_verifier)
         .with_single_cert(cert_chain, private_key)
         .context("invalid server certificate or private key")?;
-    tls_config.alpn_protocols = vec![b"uqos-cliom/1".to_vec()];
+    tls_config.alpn_protocols = vec![b"01101983".to_vec()];
 
     let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)
         .context("failed to adapt rustls configuration for QUIC")?;
