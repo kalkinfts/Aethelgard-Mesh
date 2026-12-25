@@ -200,6 +200,13 @@ impl GroundObservationClaim {
         let Ok(key_bytes) = hex::decode(&self.signer_public_key) else { return false; };
         let Ok(key_array) = <[u8; 32]>::try_from(key_bytes.as_slice()) else { return false; };
         let Ok(key) = VerifyingKey::from_bytes(&key_array) else { return false; };
+        self.verify_with_trusted_key(&key)
+    }
+
+    pub fn verify_with_trusted_key(&self, trusted_key: &VerifyingKey) -> bool {
+        if self.signer_public_key != hex::encode(trusted_key.to_bytes()) {
+            return false;
+        }
         let Ok(sig_bytes) = hex::decode(&self.signature_hex) else { return false; };
         let Ok(signature) = ed25519_dalek::Signature::from_slice(&sig_bytes) else { return false; };
         let unsigned = UnsignedGroundObservation {
@@ -216,7 +223,7 @@ impl GroundObservationClaim {
         let Ok(encoded) = serde_json::to_vec(&unsigned) else { return false; };
         let mut signing_bytes = DOMAIN.to_vec();
         signing_bytes.extend_from_slice(&encoded);
-        key.verify(&signing_bytes, &signature).is_ok()
+        trusted_key.verify(&signing_bytes, &signature).is_ok()
     }
 }
 
@@ -292,6 +299,9 @@ mod tests {
             signature_hex: hex::encode(signature.to_bytes()),
         };
         assert!(claim.verify());
+        assert!(claim.verify_with_trusted_key(&signer.verifying_key()));
+        let other = SigningKey::generate(&mut OsRng);
+        assert!(!claim.verify_with_trusted_key(&other.verifying_key()));
         assert!(!claim.commit_sha.is_empty());
     }
 
