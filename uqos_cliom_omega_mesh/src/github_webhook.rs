@@ -127,7 +127,7 @@ impl GithubWebhookState {
             .open(self.ledger_path.as_ref())
             .await?;
         file.write_all(&encoded).await?;
-        file.write_all(b"\\n").await?;
+        file.write_all(b"\n").await?;
         file.sync_all().await?;
         seen.insert(claim.delivery_id.clone(), digest);
         Ok(true)
@@ -379,6 +379,66 @@ mod tests {
         let other = SigningKey::generate(&mut OsRng);
         assert!(!claim.verify_with_trusted_key(&other.verifying_key()));
         assert!(!claim.commit_sha.is_empty());
+    }
+
+    #[tokio::test]
+    async fn signed_webhook_delivery_is_fsynced_and_deduplicated_after_restart() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!("01101983-webhook-{}-{nonce}", std::process::id()));
+        let ledger_path = directory.join("claims.jsonl");
+        let signer = SigningKey::generate(&mut OsRng);
+        let public_key = hex::encode(signer.verifying_key().to_bytes());
+        let unsigned = UnsignedGroundObservation {
+            schema: "01101983.ground-observation.v1",
+            domain: "01101983",
+            source: "github-webhook",
+            delivery_id: "delivery-durable-1",
+            repository: "kalkinfts/Aethelgard-Mesh",
+            git_ref: "refs/heads/main",
+            commit_sha: "0123456789012345678901234567890123456789",
+            observation: "repo_push",
+            signer_public_key: &public_key,
+        };
+        let mut bytes = DOMAIN.to_vec();
+        bytes.extend_from_slice(&serde_json::to_vec(&unsigned).unwrap());
+        let signature = signer.sign(&bytes);
+        let claim = GroundObservationClaim {
+            schema: unsigned.schema.into(),
+            domain: unsigned.domain.into(),
+            source: unsigned.source.into(),
+            delivery_id: unsigned.delivery_id.into(),
+            repository: unsigned.repository.into(),
+            git_ref: unsigned.git_ref.into(),
+            commit_sha: unsigned.commit_sha.into(),
+            observation: unsigned.observation.into(),
+            signer_public_key: public_key,
+            signature_hex: hex::encode(signature.to_bytes()),
+        };
+
+        let (events, _receiver) = broadcast::channel(4);
+        let state = GithubWebhookState::new(
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+            signer.clone(),
+            events.clone(),
+            ledger_path.clone(),
+        ).unwrap();
+        assert!(state.persist_claim(&claim).await.unwrap());
+        assert!(!state.persist_claim(&claim).await.unwrap());
+        drop(state);
+
+        let restored = GithubWebhookState::new(
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+            signer,
+            events,
+            ledger_path.clone(),
+        ).unwrap();
+        assert!(!restored.persist_claim(&claim).await.unwrap());
+        assert_eq!(fs::read_to_string(&ledger_path).unwrap().lines().count(), 1);
+        let mut conflicting = claim.clone();
+        conflicting.commit_sha = "abcdef0123456789abcdef0123456789abcdef01".into();
+        assert!(restored.persist_claim(&conflicting).await.is_err());
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
