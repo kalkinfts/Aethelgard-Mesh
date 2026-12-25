@@ -50,10 +50,15 @@ async fn main() -> Result<()> {
         ).context("GITHUB_WEBHOOK_SIGNING_KEY_HEX must be hexadecimal")?;
         let signing_seed: [u8; 32] = signing_seed.as_slice().try_into()
             .map_err(|_| anyhow::anyhow!("GITHUB_WEBHOOK_SIGNING_KEY_HEX must decode to exactly 32 bytes"))?;
+        let webhook_ledger = PathBuf::from(
+            env::var("GITHUB_WEBHOOK_LEDGER")
+                .unwrap_or_else(|_| "state/github-ground-observations.jsonl".into())
+        );
         let state = GithubWebhookState::new(
             secret.into_bytes(),
             SigningKey::from_bytes(&signing_seed),
             telemetry_tx.clone(),
+            webhook_ledger,
         )?;
         Some(tokio::spawn(async move {
             serve_github_webhooks(address, state).await
