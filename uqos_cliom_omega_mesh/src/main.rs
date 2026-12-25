@@ -1,10 +1,12 @@
 use anyhow::{bail, Context, Result};
+use ed25519_dalek::SigningKey;
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use uqos_cliom_omega_mesh::{
     dashboard::create_dashboard_router,
     node_registry::NodeRegistry,
     quic_receiver::start_uqos_quic_receiver,
+    github_webhook::{serve_github_webhooks, GithubWebhookState},
 };
 
 #[tokio::main]
@@ -37,6 +39,28 @@ async fn main() -> Result<()> {
 
     let registry = Arc::new(NodeRegistry::load(&allowlist, &sequence_file)?);
     let (telemetry_tx, _) = broadcast::channel::<String>(2048);
+
+    let webhook_task = if let Ok(bind) = env::var("GITHUB_WEBHOOK_BIND") {
+        let address: SocketAddr = bind.parse().context("invalid GITHUB_WEBHOOK_BIND address")?;
+        let secret = env::var("GITHUB_WEBHOOK_SECRET")
+            .context("GITHUB_WEBHOOK_SECRET is required when webhook ingress is enabled")?;
+        let signing_seed = hex::decode(
+            env::var("GITHUB_WEBHOOK_SIGNING_KEY_HEX")
+                .context("GITHUB_WEBHOOK_SIGNING_KEY_HEX is required when webhook ingress is enabled")?
+        ).context("GITHUB_WEBHOOK_SIGNING_KEY_HEX must be hexadecimal")?;
+        let signing_seed: [u8; 32] = signing_seed.as_slice().try_into()
+            .map_err(|_| anyhow::anyhow!("GITHUB_WEBHOOK_SIGNING_KEY_HEX must decode to exactly 32 bytes"))?;
+        let state = GithubWebhookState::new(
+            secret.into_bytes(),
+            SigningKey::from_bytes(&signing_seed),
+            telemetry_tx.clone(),
+        )?;
+        Some(tokio::spawn(async move {
+            serve_github_webhooks(address, state).await
+        }))
+    } else {
+        None
+    };
 
     let receiver_registry = Arc::clone(&registry);
     let receiver_tx = telemetry_tx.clone();
@@ -74,6 +98,17 @@ async fn main() -> Result<()> {
             Ok(Ok(())) => bail!("QUIC receiver supervisor stopped unexpectedly"),
             Ok(Err(error)) => return Err(error),
             Err(error) => return Err(error.into()),
+        },
+        result = async {
+            match webhook_task.as_mut() {
+                Some(task) => Some(task.await),
+                None => std::future::pending::<Option<Result<Result<(), anyhow::Error>, tokio::task::JoinError>>>().await,
+            }
+        } => match result {
+            Some(Ok(Ok(()))) => bail!("GitHub webhook server stopped unexpectedly"),
+            Some(Ok(Err(error))) => return Err(error),
+            Some(Err(error)) => return Err(error.into()),
+            None => unreachable!(),
         },
     }
     Ok(())
