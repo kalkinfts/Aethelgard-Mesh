@@ -10,8 +10,9 @@ use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::{net::SocketAddr, sync::Arc};
-use tokio::sync::broadcast;
+use std::{collections::BTreeMap, fs, net::SocketAddr, path::PathBuf, sync::Arc};
+use sha2::Digest;
+use tokio::{io::AsyncWriteExt, sync::{broadcast, Mutex}};
 
 const MAX_WEBHOOK_BYTES: usize = 1_048_576;
 const DOMAIN: &[u8] = b"01101983:github-ground-observation:v1:";
@@ -23,6 +24,8 @@ pub struct GithubWebhookState {
     secret: Arc<Vec<u8>>,
     signer: Arc<SigningKey>,
     events: broadcast::Sender<String>,
+    ledger_path: Arc<PathBuf>,
+    seen_delivery_ids: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,10 +76,61 @@ impl GithubWebhookState {
         secret: impl Into<Vec<u8>>,
         signer: SigningKey,
         events: broadcast::Sender<String>,
+        ledger_path: impl Into<PathBuf>,
     ) -> anyhow::Result<Self> {
         let secret = secret.into();
         anyhow::ensure!(secret.len() >= 32, "GitHub webhook secret must be at least 32 bytes");
-        Ok(Self { secret: Arc::new(secret), signer: Arc::new(signer), events })
+        let ledger_path = ledger_path.into();
+        let mut seen_delivery_ids = BTreeMap::new();
+        if ledger_path.exists() {
+            let contents = fs::read_to_string(&ledger_path)?;
+            for (line_number, line) in contents.lines().enumerate() {
+                anyhow::ensure!(!line.is_empty(), "empty webhook ledger record at line {}", line_number + 1);
+                anyhow::ensure!(line.len() <= MAX_WEBHOOK_BYTES, "oversized webhook ledger record at line {}", line_number + 1);
+                let claim: GroundObservationClaim = serde_json::from_str(line)
+                    .with_context(|| format!("invalid webhook ledger record at line {}", line_number + 1))?;
+                anyhow::ensure!(claim.verify_with_trusted_key(&signer.verifying_key()),
+                    "invalid signed webhook ledger record at line {}", line_number + 1);
+                let encoded = serde_json::to_vec(&claim)?;
+                let digest = hex::encode(Sha256::digest(&encoded));
+                if let Some(previous) = seen_delivery_ids.insert(claim.delivery_id.clone(), digest.clone()) {
+                    anyhow::ensure!(previous == digest, "conflicting duplicate delivery ID in webhook ledger");
+                }
+            }
+        }
+        Ok(Self {
+            secret: Arc::new(secret),
+            signer: Arc::new(signer),
+            events,
+            ledger_path: Arc::new(ledger_path),
+            seen_delivery_ids: Arc::new(Mutex::new(seen_delivery_ids)),
+        })
+    }
+
+    /// Append and fsync a signed claim before the webhook is acknowledged.
+    /// Returns false for an identical delivery already committed; conflicting reuse fails closed.
+    async fn persist_claim(&self, claim: &GroundObservationClaim) -> anyhow::Result<bool> {
+        let encoded = serde_json::to_vec(claim)?;
+        let digest = hex::encode(Sha256::digest(&encoded));
+        let mut seen = self.seen_delivery_ids.lock().await;
+        if let Some(previous) = seen.get(&claim.delivery_id) {
+            anyhow::ensure!(previous == &digest, "delivery ID was reused with a different claim");
+            return Ok(false);
+        }
+
+        if let Some(parent) = self.ledger_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.ledger_path.as_ref())
+            .await?;
+        file.write_all(&encoded).await?;
+        file.write_all(b"\\n").await?;
+        file.sync_all().await?;
+        seen.insert(claim.delivery_id.clone(), digest);
+        Ok(true)
     }
 }
 
@@ -167,13 +221,27 @@ async fn receive_github_webhook(
         signature_hex: hex::encode(signature.to_bytes()),
     };
 
-    if let Ok(message) = serde_json::to_string(&serde_json::json!({
-        "status": "ground_observation",
-        "claim": claim
-    })) {
-        let _ = state.events.send(message);
+    let is_new = match state.persist_claim(&claim).await {
+        Ok(is_new) => is_new,
+        Err(error) => {
+            log::error!("GitHub webhook claim was not durably recorded: {error}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"claim persistence failed"})));
+        }
+    };
+    if is_new {
+        if let Ok(message) = serde_json::to_string(&serde_json::json!({
+            "status": "ground_observation",
+            "claim": claim
+        })) {
+            let _ = state.events.send(message);
+        }
     }
-    (StatusCode::ACCEPTED, Json(serde_json::json!({"accepted":true,"observation":"repo_push","delivery_id":delivery_id})))
+    (StatusCode::ACCEPTED, Json(serde_json::json!({
+        "accepted":true,
+        "duplicate":!is_new,
+        "observation":"repo_push",
+        "delivery_id":delivery_id
+    })))
 }
 
 pub fn verify_github_hmac(secret: &[u8], body: &[u8], signature_header: &str) -> bool {
